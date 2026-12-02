@@ -7,6 +7,7 @@ final class WallpaperEngine: NSObject {
     private var layers: [AVPlayerLayer] = []
     private var player: AVQueuePlayer?
     private var playerLooper: AVPlayerLooper?
+    private var activeURL: URL?
     private let imageExtensions = Set(["jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "heif"])
     private(set) var volume: Float = UserDefaults.standard.object(forKey: "wallpaperVolume") as? Float ?? 0.5
     private(set) var isMuted = UserDefaults.standard.object(forKey: "wallpaperMuted") as? Bool ?? false
@@ -33,10 +34,15 @@ final class WallpaperEngine: NSObject {
         player = nil
         layers.removeAll()
         windows.removeAll()
+        activeURL = nil
     }
+
+    func pause() { player?.pause() }
+    func resume() { if player != nil { player?.play() } }
 
     func play(_ url: URL) throws {
         stop()
+        activeURL = url
         if imageExtensions.contains(url.pathExtension.lowercased()) {
             for screen in NSScreen.screens {
                 try NSWorkspace.shared.setDesktopImageURL(url, for: screen, options: [:])

@@ -31,7 +31,7 @@ final class GalleryCatalog {
     func fetch(completion: @escaping (Result<[GalleryWallpaper], Error>) -> Void) {
         var request = URLRequest(url: treeURL)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Starship-Snowflake/2026.1", forHTTPHeaderField: "User-Agent")
+        request.setValue("Starship-Snowflake/2026.3", forHTTPHeaderField: "User-Agent")
         request.cachePolicy = .reloadIgnoringLocalCacheData
         URLSession.shared.dataTask(with: request) { [supported] data, response, error in
             if let error { DispatchQueue.main.async { completion(.failure(error)) }; return }

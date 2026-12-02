@@ -53,7 +53,7 @@ private final class LiveCardPreview {
 
     init(url: URL) {
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 2
+        item.preferredForwardBufferDuration = 0.5
         player = AVQueuePlayer()
         player.isMuted = true
         looper = AVPlayerLooper(player: player, templateItem: item)
@@ -127,9 +127,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
     private var pendingApplyGalleryPath: String?
     private var knownGalleryNames = Set(UserDefaults.standard.stringArray(forKey: "knownGitHubWallpaperNames") ?? [])
     private var currentSection: Section = .home
+    private var detailChoice: WallpaperChoice?
+    private var isShowingDetail = false
+    private var detailPreviewPlayer: AVPlayer?
+    private var detailPreviewLooper: AVPlayerLooper?
+    private var favoriteNames = Set(UserDefaults.standard.stringArray(forKey: "favoriteWallpaperNames") ?? [])
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenuBar()
+        observePlaybackLifecycle()
         if let active = library.active() { try? wallpaper.play(active) }
         DispatchQueue.main.async {
             self.openStarship()
@@ -137,14 +143,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         }
     }
 
+    private func observePlaybackLifecycle() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(displaysSleeping), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(displaysAwake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(powerStateChanged), name: Notification.Name("NSProcessInfoPowerStateDidChangeNotification"), object: nil)
+    }
+
+    @objc private func displaysSleeping() { wallpaper.pause() }
+    @objc private func displaysAwake() {
+        if !UserDefaults.standard.bool(forKey: "pauseOnBattery") || !ProcessInfo.processInfo.isLowPowerModeEnabled { wallpaper.resume() }
+    }
+    @objc private func powerStateChanged() {
+        if UserDefaults.standard.bool(forKey: "pauseOnBattery") && ProcessInfo.processInfo.isLowPowerModeEnabled { wallpaper.pause() }
+        else { wallpaper.resume() }
+    }
+
     private func makeMenuBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let symbol = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "Starship Snowflake")
+        let symbol = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "Starship Snowflake 2026.3")
         symbol?.isTemplate = true
         statusItem.button?.image = symbol
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Open Starship Snowflake", action: #selector(openStarship), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "About Starship Snowflake", action: #selector(showAbout), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Open Starship Snowflake 2026.3", action: #selector(openStarship), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "About Starship Snowflake 2026.3", action: #selector(showAbout), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdatesManually), keyEquivalent: ""))
         menu.addItem(.separator())
         muteMenuItem = NSMenuItem(title: "Mute Wallpaper", action: #selector(toggleWallpaperMute), keyEquivalent: "")
@@ -187,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         guard let url = URL(string: "https://api.github.com/repos/r4ph1-2015/Starship/releases/latest") else { return }
         var request = URLRequest(url: url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Starship-Snowflake/2026.1", forHTTPHeaderField: "User-Agent")
+        request.setValue("Starship-Snowflake/2026.3", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
             let release = data.flatMap { try? JSONDecoder().decode(GitHubRelease.self, from: $0) }
@@ -199,9 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
                     }
                     return
                 }
-                guard Self.isVersion(release.tagName, newerThan: "2026.1") else {
+                guard Self.isVersion(release.tagName, newerThan: "2026.3") else {
                     if showCurrentVersion {
-                        self.alert("You’re up to date", "Starship Snowflake 2026.1 is the latest version available.")
+                        self.alert("You’re up to date", "Starship Snowflake 2026.3 is the latest version available.")
                     }
                     return
                 }
@@ -238,9 +260,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
     func windowWillClose(_ notification: Notification) { stopPreview(); stopAllCardPreviews() }
 
     private func createWindow() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        w.title = "Starship Snowflake"
-        w.minSize = NSSize(width: 780, height: 620)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        w.title = "Starship Snowflake 2026.3"
+        w.minSize = NSSize(width: 760, height: 620)
         w.isReleasedWhenClosed = false
         w.titlebarAppearsTransparent = true
         w.toolbarStyle = .unified
@@ -248,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         w.center()
         w.contentView = buildInterface()
         window = w
+        applyTheme()
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         refreshLibrary()
@@ -257,9 +280,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
     private func buildInterface() -> NSView {
         let root = NSView()
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.075, alpha: 1).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedRed: 0.035, green: 0.052, blue: 0.067, alpha: 1).cgColor
 
-        let header = NSView()
+        let header = NSVisualEffectView()
+        header.material = .hudWindow
+        header.blendingMode = .withinWindow
+        header.state = .active
+        header.wantsLayer = true
+        header.layer?.cornerRadius = 22
+        header.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        header.layer?.borderWidth = 1
         header.translatesAutoresizingMaskIntoConstraints = false
         let brandMark = NSView()
         brandMark.translatesAutoresizingMaskIntoConstraints = false
@@ -272,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         snowflake.alignment = .center
         snowflake.translatesAutoresizingMaskIntoConstraints = false
         brandMark.addSubview(snowflake)
-        let brand = NSTextField(labelWithString: "Starship")
+        let brand = NSTextField(labelWithString: "Starship Snowflake")
         brand.font = .systemFont(ofSize: 16, weight: .bold)
         brand.textColor = .white
         let brandStack = NSStackView(views: [brandMark, brand])
@@ -283,17 +313,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
 
         sectionControl = NSSegmentedControl(labels: ["Home", "Explore", "Library"], trackingMode: .selectOne, target: self, action: #selector(sectionChanged(_:)))
         sectionControl.selectedSegment = Section.home.rawValue
-        sectionControl.segmentStyle = .rounded
+        sectionControl.segmentStyle = .texturedRounded
         sectionControl.translatesAutoresizingMaskIntoConstraints = false
 
         searchField = NSSearchField()
-        searchField.placeholderString = "Search wallpapers"
+        searchField.placeholderString = "Search the collection"
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.widthAnchor.constraint(equalToConstant: 210).isActive = true
+        searchField.widthAnchor.constraint(equalToConstant: 190).isActive = true
 
         importButton = iconButton("square.and.arrow.down", help: "Import wallpapers from this Mac", action: #selector(importWallpaper))
-        let about = iconButton("info.circle", help: "About Starship Snowflake", action: #selector(showAbout))
+        let about = iconButton("info.circle", help: "About Starship Snowflake 2026.3", action: #selector(showAbout))
         let refresh = iconButton("arrow.clockwise", help: "Refresh GitHub gallery", action: #selector(loadGallery))
 
         [brandStack, sectionControl, searchField, importButton, refresh, about].forEach { header.addSubview($0) }
@@ -301,8 +331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         NSLayoutConstraint.activate([
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 28),
             header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28),
-            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 17),
-            header.heightAnchor.constraint(equalToConstant: 44),
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+            header.heightAnchor.constraint(equalToConstant: 58),
             brandMark.widthAnchor.constraint(equalToConstant: 34), brandMark.heightAnchor.constraint(equalToConstant: 34),
             snowflake.centerXAnchor.constraint(equalTo: brandMark.centerXAnchor), snowflake.centerYAnchor.constraint(equalTo: brandMark.centerYAnchor),
             brandStack.leadingAnchor.constraint(equalTo: header.leadingAnchor), brandStack.centerYAnchor.constraint(equalTo: header.centerYAnchor),
@@ -324,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.distribution = .fill
-        contentStack.spacing = 24
+        contentStack.spacing = 32
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(contentStack)
         scrollView.documentView = document
@@ -344,44 +374,187 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         root.addSubview(statusLabel)
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor), scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4), scrollView.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -7),
+            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10), scrollView.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -7),
             statusLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 30), statusLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -30),
             statusLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12), statusLabel.heightAnchor.constraint(equalToConstant: 16)
         ])
         rebuildContent()
+        applyTheme()
         return root
     }
 
     private func rebuildContent() {
         guard contentStack != nil else { return }
+        if isShowingDetail, let detailChoice {
+            stopAllCardPreviews()
+            contentStack.arrangedSubviews.forEach { contentStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+            let detail = buildDetailView(for: detailChoice)
+            contentStack.addArrangedSubview(detail)
+            detail.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+            return
+        }
         detachCardPreviewLayers()
         contentStack.arrangedSubviews.forEach { contentStack.removeArrangedSubview($0); $0.removeFromSuperview() }
         let hero = buildHero()
         contentStack.addArrangedSubview(hero)
         hero.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        let carouselTitle = sectionHeading("Quick picks", subtitle: "A few scenes to get you started")
+        let starshipChoices = starshipChoices()
+        let carouselTitle = sectionHeading("Starship's picks", subtitle: "Your Starship collection, first")
         contentStack.addArrangedSubview(carouselTitle)
         carouselTitle.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        let carousel = buildCarousel()
+        let carousel = buildCarousel(starshipChoices)
         contentStack.addArrangedSubview(carousel)
         carousel.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        let gridTitle = sectionHeading(sectionTitle(), subtitle: sectionSubtitle())
+        let gridTitle = sectionHeading("Starship wallpapers", subtitle: sectionSubtitle())
         contentStack.addArrangedSubview(gridTitle)
         gridTitle.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        let grid = buildWallpaperGrid()
+        let grid = buildWallpaperGrid(starshipChoices)
         contentStack.addArrangedSubview(grid)
         grid.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         if let selectedChoice { select(selectedChoice) }
         startVisibleCardPreviews()
     }
 
+    private func showDetail(for choice: WallpaperChoice) {
+        detailChoice = choice
+        isShowingDetail = true
+        rebuildContent()
+    }
+
+    @objc private func closeDetail() {
+        detailPreviewPlayer?.pause()
+        detailPreviewPlayer = nil
+        detailPreviewLooper = nil
+        isShowingDetail = false
+        detailChoice = nil
+        rebuildContent()
+    }
+
+    private func buildDetailView(for choice: WallpaperChoice) -> NSView {
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+        root.wantsLayer = true
+        root.layer?.cornerRadius = 28
+        root.layer?.masksToBounds = true
+        root.layer?.backgroundColor = NSColor(calibratedRed: 0.06, green: 0.09, blue: 0.12, alpha: 1).cgColor
+
+        let artwork = NSView()
+        artwork.translatesAutoresizingMaskIntoConstraints = false
+        artwork.wantsLayer = true
+        artwork.layer?.backgroundColor = NSColor(calibratedRed: 0.10, green: 0.19, blue: 0.25, alpha: 1).cgColor
+        artwork.layer?.cornerRadius = 24
+        artwork.layer?.masksToBounds = true
+
+        if let url = mediaURL(for: choice) {
+            if choice.isVideo {
+                let player = AVQueuePlayer()
+                let item = AVPlayerItem(url: url)
+                detailPreviewLooper = AVPlayerLooper(player: player, templateItem: item)
+                player.isMuted = true
+                player.play()
+                detailPreviewPlayer = player
+                let playerView = AVPlayerView()
+                playerView.translatesAutoresizingMaskIntoConstraints = false
+                playerView.controlsStyle = .none
+                playerView.player = player
+                artwork.addSubview(playerView)
+                NSLayoutConstraint.activate([
+                    playerView.leadingAnchor.constraint(equalTo: artwork.leadingAnchor), playerView.trailingAnchor.constraint(equalTo: artwork.trailingAnchor),
+                    playerView.topAnchor.constraint(equalTo: artwork.topAnchor), playerView.bottomAnchor.constraint(equalTo: artwork.bottomAnchor)
+                ])
+            } else if let image = thumbnail(for: url, maxPixel: 1600) {
+                let imageView = NSImageView(image: image)
+                imageView.translatesAutoresizingMaskIntoConstraints = false
+                imageView.imageScaling = .scaleProportionallyUpOrDown
+                imageView.wantsLayer = true
+                imageView.layer?.contentsGravity = .resizeAspectFill
+                artwork.addSubview(imageView)
+                NSLayoutConstraint.activate([
+                    imageView.leadingAnchor.constraint(equalTo: artwork.leadingAnchor), imageView.trailingAnchor.constraint(equalTo: artwork.trailingAnchor),
+                    imageView.topAnchor.constraint(equalTo: artwork.topAnchor), imageView.bottomAnchor.constraint(equalTo: artwork.bottomAnchor)
+                ])
+            }
+        }
+
+        let shade = NSView()
+        shade.translatesAutoresizingMaskIntoConstraints = false
+        shade.wantsLayer = true
+        shade.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: 0.28).cgColor
+        artwork.addSubview(shade)
+
+        let back = NSButton(title: "‹  Back", target: self, action: #selector(closeDetail))
+        back.bezelStyle = .rounded
+        back.translatesAutoresizingMaskIntoConstraints = false
+        let name = NSTextField(labelWithString: choice.name)
+        name.font = .systemFont(ofSize: 32, weight: .bold)
+        name.textColor = .white
+        name.lineBreakMode = .byTruncatingTail
+        name.translatesAutoresizingMaskIntoConstraints = false
+        let meta = NSTextField(labelWithString: detailMetadata(for: choice))
+        meta.font = .systemFont(ofSize: 13, weight: .medium)
+        meta.textColor = NSColor.white.withAlphaComponent(0.78)
+        meta.translatesAutoresizingMaskIntoConstraints = false
+        let setButton = NSButton(title: choice.isVideo ? "Set Wallpaper" : "Set Wallpaper", target: self, action: #selector(useSelectedWallpaper))
+        setButton.bezelStyle = .rounded
+        setButton.controlSize = .large
+        setButton.keyEquivalent = "\r"
+        let favorite = NSButton(image: NSImage(systemSymbolName: favoriteNames.contains(choice.name) ? "heart.fill" : "heart", accessibilityDescription: "Favorite" ) ?? NSImage(), target: self, action: #selector(toggleFavorite))
+        favorite.bezelStyle = .rounded
+        favorite.toolTip = "Favorite wallpaper"
+        favorite.tag = 1
+        favorite.setAccessibilityLabel("Favorite \(choice.name)")
+        favorite.translatesAutoresizingMaskIntoConstraints = false
+        let controls = NSVisualEffectView()
+        controls.material = .hudWindow
+        controls.blendingMode = .withinWindow
+        controls.state = .active
+        controls.wantsLayer = true
+        controls.layer?.cornerRadius = 18
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        controls.addSubview(setButton)
+        controls.addSubview(favorite)
+        NSLayoutConstraint.activate([
+            setButton.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 14), setButton.topAnchor.constraint(equalTo: controls.topAnchor, constant: 10), setButton.bottomAnchor.constraint(equalTo: controls.bottomAnchor, constant: -10),
+            favorite.leadingAnchor.constraint(equalTo: setButton.trailingAnchor, constant: 8), favorite.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -10), favorite.centerYAnchor.constraint(equalTo: setButton.centerYAnchor), favorite.widthAnchor.constraint(equalToConstant: 38), favorite.heightAnchor.constraint(equalToConstant: 38)
+        ])
+        root.addSubview(artwork); root.addSubview(back); root.addSubview(name); root.addSubview(meta); root.addSubview(controls)
+        NSLayoutConstraint.activate([
+            root.heightAnchor.constraint(equalToConstant: 590),
+            artwork.leadingAnchor.constraint(equalTo: root.leadingAnchor), artwork.trailingAnchor.constraint(equalTo: root.trailingAnchor), artwork.topAnchor.constraint(equalTo: root.topAnchor), artwork.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            shade.leadingAnchor.constraint(equalTo: artwork.leadingAnchor), shade.trailingAnchor.constraint(equalTo: artwork.trailingAnchor), shade.topAnchor.constraint(equalTo: artwork.topAnchor), shade.bottomAnchor.constraint(equalTo: artwork.bottomAnchor),
+            back.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24), back.topAnchor.constraint(equalTo: root.topAnchor, constant: 22),
+            name.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 28), name.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28), name.bottomAnchor.constraint(equalTo: meta.topAnchor, constant: -6),
+            meta.leadingAnchor.constraint(equalTo: name.leadingAnchor), meta.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -18),
+            controls.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24), controls.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24)
+        ])
+        return root
+    }
+
+    private func detailMetadata(for choice: WallpaperChoice) -> String {
+        let source = isGallery(choice) ? "Starship Gallery" : "On this Mac"
+        let size: String
+        switch choice {
+        case .gallery(let item): size = WallpaperLibrary.formatBytes(item.size)
+        case .personal(let url): size = WallpaperLibrary.formatBytes((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        let motion = choice.isVideo ? "Animated" : "Still"
+        return "\(source)  ·  \(choice.ext)  ·  \(size)  ·  \(motion)"
+    }
+
+    @objc private func toggleFavorite(_ sender: NSButton) {
+        guard let choice = detailChoice else { return }
+        if favoriteNames.contains(choice.name) { favoriteNames.remove(choice.name) } else { favoriteNames.insert(choice.name) }
+        UserDefaults.standard.set(Array(favoriteNames), forKey: "favoriteWallpaperNames")
+        rebuildContent()
+    }
+
     private func buildHero() -> NSView {
         let hero = NSView()
         hero.translatesAutoresizingMaskIntoConstraints = false
         hero.wantsLayer = true
-        hero.layer?.cornerRadius = 22
+        hero.layer?.cornerRadius = 28
         hero.layer?.masksToBounds = true
-        hero.layer?.backgroundColor = NSColor(calibratedRed: 0.13, green: 0.23, blue: 0.31, alpha: 1).cgColor
+        hero.layer?.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.16, blue: 0.21, alpha: 1).cgColor
         featuredArtwork = hero
         featuredImage = NSImageView()
         featuredImage.translatesAutoresizingMaskIntoConstraints = false
@@ -396,7 +569,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         let overlay = NSView()
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlay.wantsLayer = true
-        overlay.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: 0.20).cgColor
+        let gradient = CAGradientLayer()
+        gradient.colors = [NSColor.clear.cgColor, NSColor.black.withAlphaComponent(0.82).cgColor]
+        gradient.startPoint = CGPoint(x: 0.5, y: 1)
+        gradient.endPoint = CGPoint(x: 0.5, y: 0)
+        overlay.layer?.addSublayer(gradient)
+        overlay.postsBoundsChangedNotifications = true
         featuredPlaceholder = NSView()
         featuredPlaceholder.translatesAutoresizingMaskIntoConstraints = false
         featuredPlaceholder.wantsLayer = true
@@ -413,10 +591,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         copy.spacing = 7
         copy.translatesAutoresizingMaskIntoConstraints = false
         let eyebrow = NSTextField(labelWithString: "YOUR WALLPAPER COLLECTION")
-        eyebrow.font = .systemFont(ofSize: 10, weight: .bold)
-        eyebrow.textColor = NSColor(white: 1, alpha: 0.72)
+        eyebrow.font = .systemFont(ofSize: 11, weight: .bold)
+        eyebrow.textColor = NSColor(calibratedRed: 0.72, green: 0.87, blue: 0.94, alpha: 0.92)
         featuredName = NSTextField(labelWithString: "A calmer desktop starts here")
-        featuredName.font = .systemFont(ofSize: 31, weight: .bold)
+        featuredName.font = .systemFont(ofSize: 36, weight: .bold)
         featuredName.textColor = .white
         featuredName.lineBreakMode = .byTruncatingTail
         featuredDetails = NSTextField(labelWithString: "Explore wallpapers from GitHub or import your own.")
@@ -448,7 +626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
 
         [featuredPlaceholder, featuredImage, featuredPlayer, overlay, copy].forEach { hero.addSubview($0) }
         NSLayoutConstraint.activate([
-            hero.heightAnchor.constraint(equalToConstant: 350),
+            hero.heightAnchor.constraint(equalToConstant: 590),
             featuredPlaceholder.leadingAnchor.constraint(equalTo: hero.leadingAnchor), featuredPlaceholder.trailingAnchor.constraint(equalTo: hero.trailingAnchor), featuredPlaceholder.topAnchor.constraint(equalTo: hero.topAnchor), featuredPlaceholder.bottomAnchor.constraint(equalTo: hero.bottomAnchor),
             featuredImage.leadingAnchor.constraint(equalTo: hero.leadingAnchor), featuredImage.trailingAnchor.constraint(equalTo: hero.trailingAnchor), featuredImage.topAnchor.constraint(equalTo: hero.topAnchor), featuredImage.bottomAnchor.constraint(equalTo: hero.bottomAnchor),
             featuredPlayer.leadingAnchor.constraint(equalTo: hero.leadingAnchor), featuredPlayer.trailingAnchor.constraint(equalTo: hero.trailingAnchor), featuredPlayer.topAnchor.constraint(equalTo: hero.topAnchor), featuredPlayer.bottomAnchor.constraint(equalTo: hero.bottomAnchor),
@@ -463,7 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         let heading = NSView()
         heading.translatesAutoresizingMaskIntoConstraints = false
         let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 19, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 22, weight: .bold)
         titleLabel.textColor = .labelColor
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         let subtitleLabel = NSTextField(labelWithString: subtitle)
@@ -479,35 +657,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         return heading
     }
 
-    private func buildCarousel() -> NSView {
+    private func buildCarousel(_ providedChoices: [WallpaperChoice]? = nil) -> NSView {
         let wrapper = NSView()
         wrapper.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = false
+        scroll.horizontalScrollElasticity = .allowed
+        scroll.verticalScrollElasticity = .none
+        scroll.scrollerStyle = .overlay
+        let document = NSView()
+        document.translatesAutoresizingMaskIntoConstraints = false
         let strip = NSStackView()
         strip.orientation = .horizontal
         strip.alignment = .top
         strip.spacing = 12
         strip.translatesAutoresizingMaskIntoConstraints = false
-        let choices = filteredChoices()
+        let choices = providedChoices ?? filteredChoices()
         visibleChoices = choices
         for (index, choice) in choices.prefix(8).enumerated() { strip.addArrangedSubview(wallpaperCard(choice, index: index, compact: true)) }
-        wrapper.addSubview(strip)
+        document.addSubview(strip)
+        scroll.documentView = document
+        wrapper.addSubview(scroll)
         NSLayoutConstraint.activate([
-            wrapper.heightAnchor.constraint(equalToConstant: 132), strip.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor), strip.trailingAnchor.constraint(lessThanOrEqualTo: wrapper.trailingAnchor), strip.topAnchor.constraint(equalTo: wrapper.topAnchor), strip.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor)
+            wrapper.heightAnchor.constraint(equalToConstant: 145),
+            scroll.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor), scroll.topAnchor.constraint(equalTo: wrapper.topAnchor), scroll.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+            document.heightAnchor.constraint(equalTo: scroll.contentView.heightAnchor),
+            strip.leadingAnchor.constraint(equalTo: document.leadingAnchor), strip.trailingAnchor.constraint(equalTo: document.trailingAnchor), strip.topAnchor.constraint(equalTo: document.topAnchor), strip.bottomAnchor.constraint(equalTo: document.bottomAnchor)
         ])
         return wrapper
     }
 
-    private func buildWallpaperGrid() -> NSView {
+    private func buildWallpaperGrid(_ providedChoices: [WallpaperChoice]? = nil) -> NSView {
         let wrapper = NSView()
         wrapper.translatesAutoresizingMaskIntoConstraints = false
         let grid = NSGridView()
         grid.translatesAutoresizingMaskIntoConstraints = false
         grid.rowSpacing = 14
         grid.columnSpacing = 14
-        let choices = filteredChoices()
+        let choices = providedChoices ?? filteredChoices()
         visibleChoices = choices
-        let columns = 4
-        let shown = Array(choices.prefix(48))
+        let columns = 3
+        let shown = choices
         for start in stride(from: 0, to: shown.count, by: columns) {
             let rowChoices = Array(shown[start..<min(start + columns, shown.count)])
             let cards = rowChoices.enumerated().map { offset, choice in wallpaperCard(choice, index: start + offset, compact: false) }
@@ -538,9 +730,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         icon.textColor = NSColor(white: 1, alpha: 0.48)
         icon.translatesAutoresizingMaskIntoConstraints = false
         artwork.addSubview(icon)
-        if choice.isVideo {
-            if attachCardPreview(for: choice, in: artwork) { icon.isHidden = true }
-        } else if let url = mediaURL(for: choice), let image = thumbnail(for: url, maxPixel: 500) {
+        let cardImageURL: URL? = {
+            return choice.isVideo ? nil : mediaURL(for: choice)
+        }()
+        if choice.isVideo && compact, attachCardPreview(for: choice, in: artwork) {
+            icon.isHidden = true
+        } else if let url = cardImageURL, let image = thumbnail(for: url, maxPixel: 500) {
             let thumb = NSImageView(image: image)
             thumb.translatesAutoresizingMaskIntoConstraints = false
             thumb.imageScaling = .scaleProportionallyUpOrDown
@@ -555,7 +750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         name.textColor = .labelColor
         name.lineBreakMode = .byTruncatingMiddle
         name.translatesAutoresizingMaskIntoConstraints = false
-        let source = NSTextField(labelWithString: choice.ext + (isGallery(choice) ? "  ·  GITHUB" : "  ·  MY WALLPAPERS"))
+        let source = NSTextField(labelWithString: choice.ext + (isGallery(choice) ? "  ·  STARSHIP GALLERY" : "  ·  MY WALLPAPERS"))
         source.font = .systemFont(ofSize: 9, weight: .medium)
         source.textColor = .secondaryLabelColor
         source.translatesAutoresizingMaskIntoConstraints = false
@@ -569,7 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         if !compact { card.addSubview(source) }
         card.addSubview(choose)
         NSLayoutConstraint.activate([
-            card.widthAnchor.constraint(equalToConstant: compact ? 150 : 230),
+            card.widthAnchor.constraint(equalToConstant: compact ? 168 : 210),
             artwork.leadingAnchor.constraint(equalTo: card.leadingAnchor), artwork.trailingAnchor.constraint(equalTo: card.trailingAnchor), artwork.topAnchor.constraint(equalTo: card.topAnchor), artwork.heightAnchor.constraint(equalToConstant: compact ? 92 : 138),
             icon.centerXAnchor.constraint(equalTo: artwork.centerXAnchor), icon.centerYAnchor.constraint(equalTo: artwork.centerYAnchor),
             name.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 1), name.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -1), name.topAnchor.constraint(equalTo: artwork.bottomAnchor, constant: 7),
@@ -585,26 +780,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
 
     private func isGallery(_ choice: WallpaperChoice) -> Bool { if case .gallery = choice { return true }; return false }
 
+    private func starshipChoices() -> [WallpaperChoice] {
+        let query = searchField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let remote = remoteWallpapers.filter { query.isEmpty || $0.name.localizedStandardContains(query) }.map(WallpaperChoice.gallery)
+        let local = localWallpapers.filter { query.isEmpty || library.displayName(for: $0).localizedStandardContains(query) }.map(WallpaperChoice.personal)
+        switch currentSection {
+        case .explore: return remote
+        case .library: return local
+        default: return remote + local
+        }
+    }
+
+
     private func filteredChoices() -> [WallpaperChoice] {
         let query = searchField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let remote = remoteWallpapers.filter { query.isEmpty || $0.name.localizedStandardContains(query) }.map(WallpaperChoice.gallery)
         let local = localWallpapers.filter { query.isEmpty || library.displayName(for: $0).localizedStandardContains(query) }.map(WallpaperChoice.personal)
         switch currentSection {
-        case .home: return Array(remote.prefix(24)) + Array(local.prefix(12))
+        case .home: return Array(remote.prefix(12)) + Array(local.prefix(8))
         case .explore: return remote
         case .library: return local
         }
     }
 
     private func sectionTitle() -> String {
-        switch currentSection { case .home: "Starship’s collection"; case .explore: "Explore the gallery"; case .library: "My Wallpapers" }
+        switch currentSection { case .home: "Snowflake’s collection"; case .explore: "Explore wallpapers"; case .library: "My Wallpapers" }
     }
     private func sectionSubtitle() -> String {
         switch currentSection {
-        case .home: "Video previews loop while this window is open · click a wallpaper to set it"
-        case .explore: "Video previews loop while open · click to set · saves to Snowflake on launch"
-        case .library: "Video previews loop while open · click to set · stored in ~/Applications/Snowflake"
+        case .home: "Browse scenes and open any wallpaper for a closer look"
+        case .explore: "Browse wallpapers from the Starship gallery"
+        case .library: "Your imported and saved wallpapers"
         }
+    }
+
+    private func applyTheme(_ theme: String = UserDefaults.standard.string(forKey: "starshipTheme") ?? "Midnight") {
+        let color: NSColor
+        switch theme {
+        case "Aurora": color = NSColor(calibratedRed: 0.025, green: 0.11, blue: 0.14, alpha: 1)
+        case "Ember": color = NSColor(calibratedRed: 0.13, green: 0.055, blue: 0.045, alpha: 1)
+        case "Monochrome": color = NSColor(calibratedWhite: 0.075, alpha: 1)
+        default: color = NSColor(calibratedRed: 0.035, green: 0.052, blue: 0.067, alpha: 1)
+        }
+        window?.contentView?.layer?.backgroundColor = color.cgColor
     }
 
     @objc private func sectionChanged(_ sender: NSSegmentedControl) {
@@ -616,7 +834,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         let choices = filteredChoices()
         guard choices.indices.contains(sender.tag) else { return }
         select(choices[sender.tag])
-        useSelectedWallpaper()
+        showDetail(for: choices[sender.tag])
     }
 
     private func attachCardPreview(for choice: WallpaperChoice, in artwork: NSView) -> Bool {
@@ -633,15 +851,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
     }
 
     private func startVisibleCardPreviews() {
-        let unused = liveCardPreviews.filter { $0.value.layers.isEmpty }.map(\.key)
-        for key in unused {
-            liveCardPreviews.removeValue(forKey: key)?.stop()
-        }
-        guard window?.isVisible == true else {
-            liveCardPreviews.values.forEach { $0.player.pause() }
-            return
-        }
-        liveCardPreviews.values.forEach { $0.player.play() }
+        guard currentSection == .home || currentSection == .explore else { stopAllCardPreviews(); return }
+        // Keep the carousel alive without starting a decoder for every card.
+        // The first three visible previews remain animated; the rest stay as
+        // lightweight artwork placeholders until the carousel is rebuilt.
+        liveCardPreviews.prefix(3).forEach { $0.value.player.isMuted = true; $0.value.player.play() }
     }
 
     private func stopAllCardPreviews() {
@@ -652,11 +866,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
     private func mediaURL(for choice: WallpaperChoice) -> URL? {
         switch choice {
         case .personal(let url): url
-        case .gallery(let item): library.cachedGalleryWallpaper(identifier: item.path, expectedSize: item.size)
+        case .gallery(let item): library.cachedGalleryWallpaper(identifier: item.path, expectedSize: item.size) ?? item.url
         }
     }
 
     private func thumbnail(for url: URL, maxPixel: Int = 600) -> NSImage? {
+        guard url.isFileURL else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -681,7 +896,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
             selectedGallery = item
             featuredName.stringValue = item.name
             let isSaved = library.cachedGalleryWallpaper(identifier: item.path, expectedSize: item.size) != nil
-            featuredDetails.stringValue = "GitHub gallery  ·  \(item.fileExtension.uppercased())  ·  \(WallpaperLibrary.formatBytes(item.size))  ·  \(isSaved ? "Saved in Snowflake" : "Saving to Snowflake")"
+            featuredDetails.stringValue = "Starship Gallery  ·  \(item.fileExtension.uppercased())  ·  \(WallpaperLibrary.formatBytes(item.size))  ·  \(isSaved ? "Saved in Snowflake" : "Ready to download")"
             primaryButton.title = isSaved ? "Set as Desktop" : "Save & Set as Desktop"
             if let local = library.cachedGalleryWallpaper(identifier: item.path, expectedSize: item.size) {
                 if item.isVideo {
@@ -758,10 +973,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
             switch result {
             case .success(let items):
                 self.remoteWallpapers = items
+                if self.selectedChoice == nil, let first = items.first { self.selectedChoice = .gallery(first) }
                 self.knownGalleryNames = Set(items.map { $0.name.lowercased() })
                 UserDefaults.standard.set(Array(self.knownGalleryNames), forKey: "knownGitHubWallpaperNames")
-                self.statusLabel.stringValue = "Found \(items.count) GitHub wallpapers. Saving them to Snowflake…"
-                self.downloadAllGalleryWallpapers(items)
+                self.statusLabel.stringValue = "Found \(items.count) Starship wallpapers. Downloads happen when you choose one."
             case .failure:
                 self.statusLabel.stringValue = "Couldn’t load the GitHub gallery. Check your connection and try Refresh."
             }
@@ -827,7 +1042,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         currentBulkDownloadPath = nil
         let total = WallpaperLibrary.formatBytes(galleryDownloadBytes)
         if galleryDownloadFailures == 0 {
-            statusLabel.stringValue = "All \(galleryDownloadQueue.count) GitHub wallpapers are saved in ~/Applications/Snowflake · \(total)"
+            statusLabel.stringValue = "All \(galleryDownloadQueue.count) Starship wallpapers are saved in ~/Applications/Snowflake · \(total)"
         } else {
             statusLabel.stringValue = "Saved \(galleryDownloadQueue.count - galleryDownloadFailures) wallpapers · \(galleryDownloadFailures) will retry next time you open Starship"
         }
@@ -870,7 +1085,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
         case .gallery(let item):
             if let local = library.cachedGalleryWallpaper(identifier: item.path, expectedSize: item.size) {
                 applyGalleryWallpaper(local, item: item)
-            } else if currentBulkDownloadPath == item.path || galleryDownloadQueue[galleryDownloadIndex...].contains(where: { $0.path == item.path }) {
+            } else if currentBulkDownloadPath == item.path || (galleryDownloadIndex < galleryDownloadQueue.count && galleryDownloadQueue[galleryDownloadIndex...].contains(where: { $0.path == item.path })) {
                 pendingApplyGalleryPath = item.path
                 statusLabel.stringValue = "Saving \(item.name) to Snowflake… it will be set when ready."
             } else {
@@ -927,8 +1142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSe
 
     @objc private func showAbout() {
         let alert = NSAlert()
-        alert.messageText = "Starship Snowflake 2026.1"
-        alert.informativeText = "Author: r4ph1-2015\n\nBrowse the Starship GitHub collection, import wallpapers from your Mac, and set a video or image as your desktop. GitHub wallpapers are saved in ~/Applications/Snowflake the first time Starship opens."
+        alert.messageText = "Starship Snowflake 2026.3"
+        alert.informativeText = "Author: r4ph1-2015\n\nBrowse the Starship collection, import wallpapers from your Mac, and set a video or image as your desktop."
         alert.alertStyle = .informational
         if let window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: nil) } else { alert.runModal() }
     }
