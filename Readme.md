@@ -26,7 +26,7 @@ Starship brings motion, atmosphere, and personality to your Mac desktop. Explore
 
 | Edition | Channel | Description |
 | --- | --- | --- |
-| **Starship Snowflake 2026.3** | Stable | The flagship Starship experience. |
+| **Starship Snowflake 2026.4** | Stable | The flagship Starship experience. |
 | **Starship Bitless 2026.3** | Beta / pre-release | An experimental edition for trying newer ideas and features. |
 
 - **[Download the latest Snowflake release](https://github.com/Pixelated2026/Starship/releases/latest)** — recommended for most users.
